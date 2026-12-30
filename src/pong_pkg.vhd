@@ -39,6 +39,7 @@ package pong_pkg is
     constant BALL_VX_MAX : integer := 10;                 -- 球的最高水平速度，要小於 PAD_W + BALL_SZ
     constant BALL_VY_MAX : integer := 5;
     constant POINT_WAIT  : integer := 60;                 -- 得分後停幾幀（60 幀約 1 秒）
+    constant AI_SERVE_WAIT : integer := 45;               -- 電腦拿到球後等幾幀才發球
 
     -- 記分板數字：5x7 點陣放大 8 倍，每個字佔 48 像素
     constant GLYPH_CELL : integer := 48;

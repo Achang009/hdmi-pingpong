@@ -43,6 +43,8 @@ begin
         variable frames                 : integer := 0;
         variable aim                    : integer := 0;
         variable p0, p1                 : integer;
+        variable left_scored            : boolean := true;     -- 第一球由左方發
+        variable l_serves, r_serves     : integer := 0;
 
         procedure frame is
         begin
@@ -93,6 +95,24 @@ begin
                 if sr /= old_sr then
                     assert bx = 0 report "FAIL: right scored but ball not at left edge" severity failure;
                 end if;
+                -- 贏家發球：球要黏在得分那一方的球拍上，發出後飛向對手
+                if sl /= old_sl then left_scored := true; end if;
+                if sr /= old_sr then left_scored := false; end if;
+                if st = S_SERVE and old_st = S_SERVE then
+                    if left_scored then
+                        assert bx = PAD_L_X + PAD_W and by = pl + (PAD_H - BALL_SZ) / 2
+                            report "FAIL: ball not held by left server" severity failure;
+                    else
+                        assert bx = PAD_R_X - BALL_SZ and by = pr + (PAD_H - BALL_SZ) / 2
+                            report "FAIL: ball not held by right server" severity failure;
+                    end if;
+                end if;
+                if st = S_PLAY and old_st = S_SERVE then
+                    if left_scored then l_serves := l_serves + 1; else r_serves := r_serves + 1; end if;
+                elsif st = S_PLAY and old_st = S_PLAY and dir = 0 then
+                    assert (bx > old_bx) = left_scored
+                        report "FAIL: serve went the wrong way" severity failure;
+                end if;
                 -- 統計擊球
                 if st = S_PLAY and old_st = S_PLAY and bx /= old_bx then
                     if bx > old_bx then new_dir := 1; else new_dir := -1; end if;
@@ -113,7 +133,8 @@ begin
                    (sr = WIN_SCORE and lw = '0' and sl < WIN_SCORE)
                 report "FAIL: wrong final score or winner" severity failure;
             report "Match over  L " & integer'image(sl) & " : " & integer'image(sr) & " R, frames "
-                   & integer'image(frames) & ", hits " & integer'image(hits)
+                   & integer'image(frames) & ", serves L/R " & integer'image(l_serves) & "/"
+                   & integer'image(r_serves) & ", hits " & integer'image(hits)
                    & ", longest rally " & integer'image(max_rally);
         end procedure;
     begin
@@ -122,7 +143,7 @@ begin
 
         -- 沒按 BTNC 之前球不會動
         for i in 1 to 100 loop frame; end loop;
-        assert st = S_SERVE and bx = (H_ACTIVE - BALL_SZ) / 2 report "FAIL: ball moved before serve" severity failure;
+        assert st = S_SERVE and bx = PAD_L_X + PAD_W report "FAIL: ball moved before serve" severity failure;
 
         play_match(true);                                  -- 簡單
         for i in 1 to 100 loop frame; end loop;
@@ -135,6 +156,28 @@ begin
         press_c;
         play_match(false);                                 -- 左方不動，右方應該獲勝
         assert lw = '0' report "FAIL: idle left player won" severity failure;
+
+        -- 電腦贏了上一局：重開後由電腦發球，不用按按鈕
+        c <= '1'; frame; c <= '0'; frame;
+        assert st = S_SERVE and bx = PAD_R_X - BALL_SZ report "FAIL: winner does not serve next match" severity failure;
+        for i in 1 to AI_SERVE_WAIT + 5 loop frame; end loop;
+        assert st = S_PLAY report "FAIL: computer did not serve by itself" severity failure;
+
+        -- 雙人模式：右方得分後不會自動發球，要按 BTNC
+        two_p <= '1';
+        while st /= S_SERVE loop frame; end loop;
+        while bx /= PAD_R_X - BALL_SZ loop                 -- 打到右方得分為止（左球拍躲在最上面）
+            l <= '1';
+            press_c;
+            while st /= S_SERVE and st /= S_OVER loop frame; end loop;
+            assert st = S_SERVE report "FAIL: right side never scored" severity failure;
+            frame;
+        end loop;
+        l <= '0';
+        for i in 1 to 200 loop frame; end loop;
+        assert st = S_SERVE report "FAIL: served without BTNC in 2-player mode" severity failure;
+        press_c;
+        assert st = S_PLAY report "FAIL: BTNC did not serve" severity failure;
 
         -- 雙人模式：四顆按鈕各控制正確的球拍
         rst <= '1'; for i in 1 to 5 loop wait until rising_edge(clk); end loop; rst <= '0';

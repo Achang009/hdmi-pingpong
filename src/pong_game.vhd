@@ -2,7 +2,8 @@
 -- pong_game：遊戲邏輯（球、球拍、碰撞、記分），每幀更新一次
 --
 --   狀態機：
---     S_SERVE  球停在中央，等 BTNC 發球
+--     S_SERVE  球黏在發球方的球拍上，跟著球拍移動；玩家按 BTNC 發球，電腦會自動發球
+--              誰得分就由誰發下一球；開機後第一球由左方發
 --     S_PLAY   球在飛；出左右邊界 -> 對方加 1 分
 --     S_POINT  得分後停約 1 秒，再回 S_SERVE
 --     S_OVER   有人先到 WIN_SCORE 分；按 BTNC 清除分數，回 S_SERVE
@@ -43,26 +44,25 @@ architecture Behavioral of pong_game is
     constant PAD_MIN  : integer := FIELD_T;
     constant PAD_MAX  : integer := FIELD_B - PAD_H;
     constant PAD_MID  : integer := (FIELD_T + FIELD_B - PAD_H) / 2;
-    constant BALL_X0  : integer := (H_ACTIVE - BALL_SZ) / 2;
-    constant BALL_Y0  : integer := (FIELD_T + FIELD_B - BALL_SZ) / 2;
     constant FACE_L   : integer := PAD_L_X + PAD_W;       -- 球的左緣碰到左球拍的位置
     constant FACE_R   : integer := PAD_R_X - BALL_SZ;     -- 球的左緣（球碰到右球拍時）
+    constant HOLD_Y   : integer := (PAD_H - BALL_SZ) / 2; -- 發球前，球在球拍中間的位置
 
     -- 球座標計算時會短暫超出畫面，所以留負數空間
     subtype pos_t is integer range -64 to 1023;
 
     signal st       : game_state_t := S_SERVE;
-    signal bx       : pos_t := BALL_X0;
-    signal by       : pos_t := BALL_Y0;
+    signal bx       : pos_t := FACE_L;
+    signal by       : pos_t := PAD_MID + HOLD_Y;
     signal vx       : integer range -15 to 15 := 0;
     signal vy       : integer range -15 to 15 := 0;
     signal speed    : integer range 0 to 15 := 4;         -- 目前的水平速度大小
     signal hit_cnt  : integer range 0 to 3 := 0;          -- 每擊球 4 次加速一級
     signal pl, pr   : pos_t := PAD_MID;
     signal sl, sr   : integer range 0 to 99 := 0;
-    signal serve_l  : std_logic := '0';                   -- '1' 下一球往左發
+    signal serve_l  : std_logic := '1';                   -- '1' 左方發球，'0' 右方發球
     signal won_l    : std_logic := '0';
-    signal wait_cnt : integer range 0 to POINT_WAIT := 0;
+    signal wait_cnt : integer range 0 to 127 := 0;
     signal ai_ofs   : integer range -32 to 31 := 0;       -- 電腦瞄準的偏移，讓回球角度有變化
     signal blink_cnt : unsigned(5 downto 0) := (others => '0');
 
@@ -119,6 +119,8 @@ begin
         variable r_up, r_dn  : std_logic;
         variable r_step      : integer range 0 to 15;
         variable target      : integer range -128 to 1151;
+        variable pl_n, pr_n  : integer range -64 to 1023;      -- 球拍這一幀的新位置
+        variable serve_now   : boolean;
         variable nx, ny      : integer range -128 to 1151;
         variable nvx, nvy    : integer range -15 to 15;
         variable hit         : boolean;
@@ -130,8 +132,8 @@ begin
 
             if rst = '1' then
                 st        <= S_SERVE;
-                bx        <= BALL_X0;
-                by        <= BALL_Y0;
+                bx        <= FACE_L;
+                by        <= PAD_MID + HOLD_Y;
                 vx        <= 0;
                 vy        <= 0;
                 speed     <= 4;
@@ -140,7 +142,7 @@ begin
                 pr        <= PAD_MID;
                 sl        <= 0;
                 sr        <= 0;
-                serve_l   <= '0';
+                serve_l   <= '1';
                 won_l     <= '0';
                 wait_cnt  <= 0;
                 ai_ofs    <= 0;
@@ -194,20 +196,40 @@ begin
                     end if;
                 end if;
 
+                pl_n := pl;
+                pr_n := pr;
                 if st /= S_OVER then
-                    pl <= pad_move(pl, l_up, l_dn, PAD_SPEED);
-                    pr <= pad_move(pr, r_up, r_dn, r_step);
+                    pl_n := pad_move(pl, l_up, l_dn, PAD_SPEED);
+                    pr_n := pad_move(pr, r_up, r_dn, r_step);
                 end if;
+                pl <= pl_n;
+                pr <= pr_n;
 
                 ------------------------------------------------------------------
                 -- 2. 球與狀態機
                 ------------------------------------------------------------------
                 case st is
                     when S_SERVE =>
-                        bx      <= BALL_X0;
-                        by      <= BALL_Y0;
+                        -- 球黏在發球方的球拍上
+                        if serve_l = '1' then
+                            bx <= FACE_L;
+                            by <= pl_n + HOLD_Y;
+                        else
+                            bx <= FACE_R;
+                            by <= pr_n + HOLD_Y;
+                        end if;
                         hit_cnt <= 0;
-                        if start then
+
+                        -- 單人模式輪到右方時，電腦等一下就自己發球；其他情況由玩家按 BTNC
+                        serve_now := start;
+                        if two_p = '0' and serve_l = '0' then
+                            serve_now := wait_cnt >= AI_SERVE_WAIT - 1;
+                            if wait_cnt < AI_SERVE_WAIT then
+                                wait_cnt <= wait_cnt + 1;
+                            end if;
+                        end if;
+
+                        if serve_now then
                             if hard = '1' then
                                 nvx := 6;
                             else
@@ -215,9 +237,9 @@ begin
                             end if;
                             speed <= nvx;
                             if serve_l = '1' then
-                                vx <= -nvx;
+                                vx <= nvx;                 -- 左方發球，往右飛
                             else
-                                vx <= nvx;
+                                vx <= -nvx;                -- 右方發球，往左飛
                             end if;
                             -- 發球的上下角度隨機：-4..3
                             vy <= to_integer(signed(lfsr(2 downto 0)));
@@ -266,11 +288,11 @@ begin
                             end if;
                         end if;
 
-                        -- 出界得分；下一球發向剛失分的一方
+                        -- 出界得分；得分的一方發下一球
                         if nx <= 0 then
                             nx      := 0;
                             sr      <= sr + 1;
-                            serve_l <= '1';
+                            serve_l <= '0';
                             if sr + 1 = WIN_SCORE then
                                 won_l <= '0';
                                 st    <= S_OVER;
@@ -280,7 +302,7 @@ begin
                         elsif nx >= H_ACTIVE - BALL_SZ then
                             nx      := H_ACTIVE - BALL_SZ;
                             sl      <= sl + 1;
-                            serve_l <= '0';
+                            serve_l <= '1';
                             if sl + 1 = WIN_SCORE then
                                 won_l <= '1';
                                 st    <= S_OVER;
@@ -297,6 +319,7 @@ begin
 
                     when S_POINT =>
                         if wait_cnt = POINT_WAIT - 1 then
+                            wait_cnt <= 0;
                             st <= S_SERVE;
                         else
                             wait_cnt <= wait_cnt + 1;
