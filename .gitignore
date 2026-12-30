@@ -1,0 +1,11 @@
+# Vivado 產生的檔案
+vivado/
+.Xil/
+*.jou
+*.log
+*.str
+
+# 模擬產生的檔案
+*.cf
+*.o
+frame.ppm
